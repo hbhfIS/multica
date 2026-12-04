@@ -1191,7 +1191,15 @@ func buildClaudeArgs(opts ExecOptions, logger *slog.Logger) []string {
 		// answer and the agent ends up "inferring" silently — the user
 		// never sees the question (see GitHub #2588). User-facing
 		// clarification belongs in an issue comment instead.
-		"--disallowedTools", "AskUserQuestion",
+		//
+		// Monitor watches a command in the background and wakes the agent in a
+		// later turn. A Multica run ends at its first result, so an agent that
+		// starts a Monitor and ends its turn "until it reports back" never gets
+		// that turn: the monitor's hook callback arrives after stdin has closed,
+		// the reply write fails, and the run is reported as a control-protocol
+		// failure. Disallowing it makes the agent poll in the foreground, the
+		// same reason run_in_background is forced off for Bash.
+		"--disallowedTools", "AskUserQuestion", "Monitor",
 	}
 	if hasManagedMcpConfig(opts.McpConfig) {
 		// A saved agent-level config is authoritative, including an explicitly

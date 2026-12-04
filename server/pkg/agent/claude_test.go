@@ -398,7 +398,7 @@ func TestBuildClaudeArgsInheritsMCPByDefault(t *testing.T) {
 		"--input-format", "stream-json",
 		"--verbose",
 		"--permission-mode", "bypassPermissions",
-		"--disallowedTools", "AskUserQuestion",
+		"--disallowedTools", "AskUserQuestion", "Monitor",
 	}
 
 	if len(args) != len(expected) {
