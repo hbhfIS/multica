@@ -1371,6 +1371,15 @@ func TestInjectRuntimeConfigBackgroundTaskSafetyProviderAgnostic(t *testing.T) {
 				// non-derivable boundary, so no member may be silently dropped.
 				"do not run `gh pr checks --watch`, `gh run watch`, or sleep/retry polls",
 				"GitHub Actions after a successful push",
+				// IPS-1380: the ban is a shape, and `Monitor` is the tool that
+				// defeated the enumeration above. Its failure mode and the
+				// override of any tool description that recommends a background
+				// watch are both non-derivable, so both stay pinned.
+				"The ban is on the shape, not on three commands",
+				"Claude Code's `Monitor` is the one agents reach for",
+				"reported as a control-protocol failure",
+				"claims foreground `sleep` is unavailable",
+				"bounded foreground loop inside this turn",
 				"NOT your delivery acceptance criteria",
 				"CI running: <PR link>",
 				"branch resolving on the remote plus the PR URL",
