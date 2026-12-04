@@ -254,16 +254,22 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 				closeStdin()
 			}
 		}
-		var stopAfterErrorResultOnce sync.Once
-		// stopAfterErrorResult terminates a claude that outlives its error
-		// result past the grace period, the same way cancellation does.
-		stopAfterErrorResult := func() {
+		var stopAfterResultOnce sync.Once
+		// stoppedAfterResult records that the daemon itself terminated claude
+		// after its result, so the resulting signal exit is not a crash.
+		var stoppedAfterResult atomic.Bool
+		// stopAfterResult terminates a claude that outlives its result past the
+		// grace period, the same way cancellation does. It runs after an error
+		// result, and after a clean result once a late control request showed
+		// the CLI is still working on something it can no longer report.
+		stopAfterResult := func() {
 			select {
 			case <-procDone:
 				return
 			case <-time.After(claudeErrorResultGrace()):
 			}
-			b.cfg.Logger.Warn("claude still running after an error result; terminating process group", "pid", cmd.Process.Pid)
+			stoppedAfterResult.Store(true)
+			b.cfg.Logger.Warn("claude still running after its result; terminating process group", "pid", cmd.Process.Pid)
 			signalProcessGroup(cmd, syscall.SIGTERM)
 			if !waitProcessGroupGone(cmd, claudeTerminateGrace()) {
 				signalProcessGroup(cmd, syscall.SIGKILL)
@@ -372,7 +378,7 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 				// cannot be answered.
 				closeAfterControls()
 				if resultIsError || terminalReasonError != "" {
-					stopAfterErrorResultOnce.Do(func() { go stopAfterErrorResult() })
+					stopAfterResultOnce.Do(func() { go stopAfterResult() })
 				}
 			case "log":
 				if msg.Log != nil {
@@ -406,6 +412,18 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 						return
 					}
 					if err := reply(inputWriter); err != nil {
+						// stdin closes at the result, so a request that arrives
+						// later (a background tool firing after the turn ended)
+						// cannot be answered. That is not a protocol failure of
+						// the finished run.
+						controlMu.Lock()
+						afterResult := closeRequested
+						controlMu.Unlock()
+						if afterResult && errors.Is(err, os.ErrClosed) {
+							b.cfg.Logger.Warn("claude: dropped a control reply that arrived after the result", "error", err)
+							stopAfterResultOnce.Do(func() { go stopAfterResult() })
+							return
+						}
 						select {
 						case controlErrors <- err:
 						default:
@@ -432,6 +450,9 @@ func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 		// Wait for process exit, then release the cancellation handler.
 		exitErr := cmd.Wait()
 		close(procDone)
+		if stoppedAfterResult.Load() && sawResult && !resultIsError && terminalReasonError == "" {
+			exitErr = nil
+		}
 		// The leader is reaped; drop ownership. On Windows that closes the Job
 		// Object, which kills anything still inside it — precisely what should
 		// happen to a descendant that outlived the CLI (GH #7522).

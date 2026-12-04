@@ -409,6 +409,78 @@ func TestClaudeSupplementInitializeFailure(t *testing.T) {
 	}
 }
 
+// A hook callback that arrives after a clean result cannot be answered, because
+// the daemon closes stdin at the result. Claude Code sends one when a background
+// tool fires after the turn ended. Dropping that reply must keep the result, and
+// a CLI that keeps running afterwards must still be stopped.
+func TestClaudeLateHookAfterResultKeepsCompletedResult(t *testing.T) {
+	claudeErrorResultGraceNanos.Store(int64(200 * time.Millisecond))
+	t.Cleanup(func() { claudeErrorResultGraceNanos.Store(0) })
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, linger := range []bool{false, true} {
+		name := "exits after the hook"
+		if linger {
+			name = "keeps running after the hook"
+		}
+		t.Run(name, func(t *testing.T) {
+			env := map[string]string{"CLAUDE_FAKE_MODE": "late_hook", "IS_SANDBOX": "1"}
+			if linger {
+				env["CLAUDE_LATE_HOOK_LINGER"] = "1"
+			}
+			b := &claudeBackend{cfg: Config{ExecutablePath: self, Logger: slog.Default(), Env: env}}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			session, err := b.Execute(ctx, "original goal", ExecOptions{EnableTaskSupplement: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				for range session.Messages {
+				}
+			}()
+			select {
+			case result := <-session.Result:
+				if result.Status != "completed" || result.Output != "done before the late hook" {
+					t.Fatalf("a late hook must not replace a clean result: %+v", result)
+				}
+			case <-ctx.Done():
+				t.Fatal("run did not end after a clean result and a late hook")
+			}
+		})
+	}
+}
+
+// runFakeClaudeLateHook completes the SDK handshake, reports a clean result,
+// waits for stdin to close, then sends a hook callback. With
+// CLAUDE_LATE_HOOK_LINGER set it keeps running, like a CLI that still has a
+// background tool pending.
+func runFakeClaudeLateHook() {
+	reader := bufio.NewReader(os.Stdin)
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		os.Exit(30)
+	}
+	var init map[string]any
+	if json.Unmarshal(line, &init) != nil || init["type"] != "control_request" {
+		os.Exit(31)
+	}
+	_ = writeClaudeFrame(os.Stdout, map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": init["request_id"], "response": map[string]any{}}})
+	if _, err := reader.ReadBytes('\n'); err != nil {
+		os.Exit(32)
+	}
+	fmt.Println(`{"type":"result","subtype":"success","session_id":"claude-late-hook","result":"done before the late hook"}`)
+	if _, err := reader.ReadBytes('\n'); err != io.EOF {
+		os.Exit(33)
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(claudeSupplementHook("PostToolUse", ""))
+	if os.Getenv("CLAUDE_LATE_HOOK_LINGER") != "" {
+		time.Sleep(time.Minute)
+	}
+}
+
 // The oversized request IDs force replies to exceed the pipe capacity. The
 // child keeps writing stdout before reading replies, exercising both pipes.
 func runFakeClaudePendingControlResult() {

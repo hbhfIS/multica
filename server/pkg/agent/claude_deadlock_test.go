@@ -70,6 +70,9 @@ func TestMain(m *testing.M) {
 	case "supplement":
 		runFakeClaudeSupplement()
 		os.Exit(0)
+	case "late_hook":
+		runFakeClaudeLateHook()
+		os.Exit(0)
 	case "startup_stdout_burst":
 		runFakeClaudeStartupStdoutBurst()
 		os.Exit(0)
