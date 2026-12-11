@@ -1474,14 +1474,13 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	workspaceID := h.resolveWorkspaceID(r)
 
 	var req CreateAgentRequest
-	rawFields, err := decodeJSONBodyWithRawFields(r.Body, &req)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	rawFields, ok := decodeAgentJSONBody(w, r, &req)
+	if !ok {
 		return
 	}
 
-	ownerID, ok := requireUserID(w, r)
-	if !ok {
+	ownerID, okUser := requireUserID(w, r)
+	if !okUser {
 		return
 	}
 
@@ -1491,6 +1490,11 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if utf8.RuneCountInString(req.Description) > maxAgentDescriptionLength {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("description must be %d characters or fewer", maxAgentDescriptionLength))
+		return
+	}
+	if len(req.Instructions) > maxAgentInstructionsBytes {
+		writeError(w, http.StatusBadRequest,
+			fmt.Sprintf("instructions must be %d bytes or fewer", maxAgentInstructionsBytes))
 		return
 	}
 	if req.RuntimeID == "" {
@@ -2023,9 +2027,8 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req UpdateAgentRequest
-	rawFields, err := decodeJSONBodyWithRawFields(r.Body, &req)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	rawFields, ok := decodeAgentJSONBody(w, r, &req)
+	if !ok {
 		return
 	}
 
@@ -2056,6 +2059,11 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		params.Description = pgtype.Text{String: *req.Description, Valid: true}
 	}
 	if req.Instructions != nil {
+		if len(*req.Instructions) > maxAgentInstructionsBytes {
+			writeError(w, http.StatusBadRequest,
+				fmt.Sprintf("instructions must be %d bytes or fewer", maxAgentInstructionsBytes))
+			return
+		}
 		params.Instructions = pgtype.Text{String: *req.Instructions, Valid: true}
 	}
 	if req.ConversationStarters != nil {
@@ -2455,6 +2463,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		var err error
 		bindingTx, err = h.TxStarter.Begin(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to start agent binding transaction")

@@ -868,8 +868,7 @@ func (h *Handler) UpdateAgentApps(w http.ResponseWriter, r *http.Request) {
 			Level        string `json:"level"`
 		} `json:"apps"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if !decodeAgentSubtreeJSONBody(w, r, &req) {
 		return
 	}
 	ctx := r.Context()

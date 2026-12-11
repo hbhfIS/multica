@@ -2755,8 +2755,7 @@ func (h *Handler) SetAgentSkills(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req SetAgentSkillsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if !decodeAgentSubtreeJSONBody(w, r, &req) {
 		return
 	}
 	skillUUIDs, ok := parseUUIDSliceOrBadRequest(w, req.SkillIDs, "skill_ids")
@@ -2814,8 +2813,7 @@ func (h *Handler) AddAgentSkills(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req AddAgentSkillsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if !decodeAgentSubtreeJSONBody(w, r, &req) {
 		return
 	}
 	skillUUIDs, ok := parseUUIDSliceOrBadRequest(w, req.SkillIDs, "skill_ids")
@@ -2873,7 +2871,10 @@ func (h *Handler) SetAgentSkillEnabled(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Enabled *bool `json:"enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Enabled == nil {
+	if !decodeAgentSubtreeJSONBody(w, r, &req) {
+		return
+	}
+	if req.Enabled == nil {
 		writeError(w, http.StatusBadRequest, "enabled is required")
 		return
 	}
