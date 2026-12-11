@@ -1410,6 +1410,153 @@ func TestResolveMcpConfig(t *testing.T) {
 	})
 }
 
+// freshInstructionsCmd returns a standalone cobra.Command with the three
+// --instructions* flags registered identically to `agent create` / `agent
+// update`, so resolveInstructions-shaped tests can mutate flag state without
+// leaking across subtests.
+func freshInstructionsCmd() *cobra.Command {
+	c := &cobra.Command{Use: "x"}
+	c.Flags().String("instructions", "", "")
+	c.Flags().Bool("instructions-stdin", false, "")
+	c.Flags().String("instructions-file", "", "")
+	return c
+}
+
+// TestResolveInstructions exercises the input-channel resolver: inline flag,
+// stdin, file, byte-for-byte round-tripping (R1 from the plan — the deploy
+// tool in hbhfIS/agents compares instructions byte-for-byte, so trimming
+// anything here would make every agent read as changed on every sync),
+// mutual exclusion, and the "not supplied" path.
+func TestResolveInstructions(t *testing.T) {
+	t.Run("not supplied", func(t *testing.T) {
+		cmd := freshInstructionsCmd()
+		got, ok, err := resolveInstructions(cmd)
+		if err != nil || ok || got != "" {
+			t.Fatalf("unset flags: got=%q ok=%v err=%v", got, ok, err)
+		}
+	})
+
+	t.Run("inline", func(t *testing.T) {
+		cmd := freshInstructionsCmd()
+		if err := cmd.Flags().Set("instructions", "be helpful"); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := resolveInstructions(cmd)
+		if err != nil || !ok {
+			t.Fatalf("inline: ok=%v err=%v", ok, err)
+		}
+		if got != "be helpful" {
+			t.Fatalf("inline: got %q", got)
+		}
+	})
+
+	t.Run("stdin", func(t *testing.T) {
+		cmd := freshInstructionsCmd()
+		_ = cmd.Flags().Set("instructions-stdin", "true")
+		cmd.SetIn(bytes.NewBufferString("be helpful"))
+		got, ok, err := resolveInstructions(cmd)
+		if err != nil || !ok {
+			t.Fatalf("stdin: ok=%v err=%v", ok, err)
+		}
+		if got != "be helpful" {
+			t.Fatalf("stdin: got %q", got)
+		}
+	})
+
+	t.Run("stdin preserves trailing newline and trailing whitespace", func(t *testing.T) {
+		cmd := freshInstructionsCmd()
+		_ = cmd.Flags().Set("instructions-stdin", "true")
+		cmd.SetIn(bytes.NewBufferString("a\n\n"))
+		got, ok, err := resolveInstructions(cmd)
+		if err != nil || !ok {
+			t.Fatalf("stdin: ok=%v err=%v", ok, err)
+		}
+		if got != "a\n\n" {
+			t.Fatalf("stdin: got %q, want %q", got, "a\n\n")
+		}
+	})
+
+	t.Run("file", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "instructions.txt")
+		if err := os.WriteFile(path, []byte("be helpful"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := freshInstructionsCmd()
+		_ = cmd.Flags().Set("instructions-file", path)
+		got, ok, err := resolveInstructions(cmd)
+		if err != nil || !ok {
+			t.Fatalf("file: ok=%v err=%v", ok, err)
+		}
+		if got != "be helpful" {
+			t.Fatalf("file: got %q", got)
+		}
+	})
+
+	t.Run("stdin over 120000 bytes round-trips", func(t *testing.T) {
+		cmd := freshInstructionsCmd()
+		_ = cmd.Flags().Set("instructions-stdin", "true")
+		big := strings.Repeat("x", 130_000)
+		cmd.SetIn(bytes.NewBufferString(big))
+		got, ok, err := resolveInstructions(cmd)
+		if err != nil || !ok {
+			t.Fatalf("stdin big: ok=%v err=%v", ok, err)
+		}
+		if len(got) != 130_000 {
+			t.Fatalf("stdin big: got length %d, want 130000", len(got))
+		}
+	})
+
+	t.Run("mutually exclusive: inline + stdin", func(t *testing.T) {
+		cmd := freshInstructionsCmd()
+		_ = cmd.Flags().Set("instructions", "x")
+		_ = cmd.Flags().Set("instructions-stdin", "true")
+		_, _, err := resolveInstructions(cmd)
+		if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+			t.Fatalf("expected mutual-exclusion error, got %v", err)
+		}
+	})
+
+	t.Run("mutually exclusive: inline + file", func(t *testing.T) {
+		cmd := freshInstructionsCmd()
+		_ = cmd.Flags().Set("instructions", "x")
+		_ = cmd.Flags().Set("instructions-file", filepath.Join(t.TempDir(), "x.txt"))
+		_, _, err := resolveInstructions(cmd)
+		if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+			t.Fatalf("expected mutual-exclusion error, got %v", err)
+		}
+	})
+
+	t.Run("mutually exclusive: stdin + file", func(t *testing.T) {
+		cmd := freshInstructionsCmd()
+		_ = cmd.Flags().Set("instructions-stdin", "true")
+		_ = cmd.Flags().Set("instructions-file", filepath.Join(t.TempDir(), "x.txt"))
+		_, _, err := resolveInstructions(cmd)
+		if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+			t.Fatalf("expected mutual-exclusion error, got %v", err)
+		}
+	})
+
+	t.Run("stdin: empty input errors", func(t *testing.T) {
+		cmd := freshInstructionsCmd()
+		_ = cmd.Flags().Set("instructions-stdin", "true")
+		cmd.SetIn(bytes.NewBufferString(""))
+		_, _, err := resolveInstructions(cmd)
+		if err == nil || !strings.Contains(err.Error(), "--instructions-stdin") {
+			t.Fatalf("expected --instructions-stdin empty-input error, got %v", err)
+		}
+	})
+
+	t.Run("file: missing path errors", func(t *testing.T) {
+		cmd := freshInstructionsCmd()
+		_ = cmd.Flags().Set("instructions-file", filepath.Join(t.TempDir(), "nope.txt"))
+		_, _, err := resolveInstructions(cmd)
+		if err == nil || !strings.Contains(err.Error(), "--instructions-file") {
+			t.Fatalf("expected --instructions-file error, got %v", err)
+		}
+	})
+}
+
 func TestAgentSkillsAddCallsAdditiveEndpoint(t *testing.T) {
 	var gotMethod string
 	var gotPath string

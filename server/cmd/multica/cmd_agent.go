@@ -160,6 +160,8 @@ func init() {
 	agentCreateCmd.Flags().String("name", "", "Agent name (required)")
 	agentCreateCmd.Flags().String("description", "", "Agent description")
 	agentCreateCmd.Flags().String("instructions", "", "Agent instructions")
+	agentCreateCmd.Flags().Bool("instructions-stdin", false, "Read the agent instructions from stdin. Use for instructions over ~100 KB: a single argv string is capped at 128 KiB by the OS (MAX_ARG_STRLEN). Mutually exclusive with --instructions and --instructions-file.")
+	agentCreateCmd.Flags().String("instructions-file", "", "Read the agent instructions from a file path. Use for instructions over ~100 KB: a single argv string is capped at 128 KiB by the OS (MAX_ARG_STRLEN). Mutually exclusive with --instructions and --instructions-stdin.")
 	agentCreateCmd.Flags().String("conversation-starters", "", "Conversation starters as a JSON array of {\"label\",\"prompt\"} objects (at most 3; label ≤80, prompt ≤4000). Shown above the Chat composer; selecting one fills the composer and does not start a run. Omit to default to none.")
 	agentCreateCmd.Flags().String("runtime-id", "", "Runtime ID (required)")
 	agentCreateCmd.Flags().String("runtime-config", "", "Runtime config as JSON string")
@@ -184,6 +186,8 @@ func init() {
 	agentUpdateCmd.Flags().String("name", "", "New name")
 	agentUpdateCmd.Flags().String("description", "", "New description")
 	agentUpdateCmd.Flags().String("instructions", "", "New instructions")
+	agentUpdateCmd.Flags().Bool("instructions-stdin", false, "Read new agent instructions from stdin. Use for instructions over ~100 KB: a single argv string is capped at 128 KiB by the OS (MAX_ARG_STRLEN). Mutually exclusive with --instructions and --instructions-file. Empty input is rejected — pass --instructions \"\" to clear.")
+	agentUpdateCmd.Flags().String("instructions-file", "", "Read new agent instructions from a file path. Use for instructions over ~100 KB: a single argv string is capped at 128 KiB by the OS (MAX_ARG_STRLEN). Mutually exclusive with --instructions and --instructions-stdin. Empty input is rejected — pass --instructions \"\" to clear.")
 	agentUpdateCmd.Flags().String("conversation-starters", "", "New conversation starters as a JSON array of {\"label\",\"prompt\"} objects (at most 3; label ≤80, prompt ≤4000). Pass '[]' to clear. Omit to leave the stored value unchanged.")
 	agentUpdateCmd.Flags().String("runtime-id", "", "New runtime ID")
 	agentUpdateCmd.Flags().String("runtime-config", "", "New runtime config as JSON string")
@@ -702,7 +706,9 @@ func runAgentCreate(cmd *cobra.Command, _ []string) error {
 	if v, _ := cmd.Flags().GetString("description"); v != "" {
 		body["description"] = v
 	}
-	if v, _ := cmd.Flags().GetString("instructions"); v != "" {
+	if v, ok, err := resolveInstructions(cmd); err != nil {
+		return err
+	} else if ok && v != "" {
 		body["instructions"] = v
 	}
 	if err := applyConversationStartersFlag(cmd, body); err != nil {
@@ -795,8 +801,9 @@ func runAgentUpdate(cmd *cobra.Command, args []string) error {
 		v, _ := cmd.Flags().GetString("description")
 		body["description"] = v
 	}
-	if cmd.Flags().Changed("instructions") {
-		v, _ := cmd.Flags().GetString("instructions")
+	if v, ok, err := resolveInstructions(cmd); err != nil {
+		return err
+	} else if ok {
 		body["instructions"] = v
 	}
 	if err := applyConversationStartersFlag(cmd, body); err != nil {
@@ -860,7 +867,7 @@ func runAgentUpdate(cmd *cobra.Command, args []string) error {
 	}
 
 	if len(body) == 0 {
-		return fmt.Errorf("no fields to update; use --name, --description, --instructions, --conversation-starters, --runtime-id, --runtime-config, --model, --thinking-level, --service-tier, --custom-args, --mcp-config, --visibility, --status, or --max-concurrent-tasks (env vars now live behind `multica agent env set <id>`)")
+		return fmt.Errorf("no fields to update; use --name, --description, --instructions / --instructions-file / --instructions-stdin, --conversation-starters, --runtime-id, --runtime-config, --model, --thinking-level, --service-tier, --custom-args, --mcp-config, --visibility, --status, or --max-concurrent-tasks (env vars now live behind `multica agent env set <id>`)")
 	}
 
 	ctx, cancel := cli.APIContext(context.Background())
@@ -1540,6 +1547,60 @@ func resolveMcpJSONObject(cmd *cobra.Command, prefix string, allowNull bool) (js
 		return nil, false, err
 	}
 	return mc, true, nil
+}
+
+// resolveInstructions collects --instructions, --instructions-stdin and
+// --instructions-file and returns the value to send plus whether any was
+// supplied. The bytes are passed through verbatim: instructions are compared
+// byte-for-byte by the deploy tool in hbhfIS/agents, so trimming a trailing
+// newline here would make every agent read as changed on every sync.
+func resolveInstructions(cmd *cobra.Command) (string, bool, error) {
+	inline := cmd.Flags().Changed("instructions")
+	fromStdin, _ := cmd.Flags().GetBool("instructions-stdin")
+	filePath, _ := cmd.Flags().GetString("instructions-file")
+	fromFile := cmd.Flags().Changed("instructions-file")
+
+	count := 0
+	for _, set := range []bool{inline, fromStdin, fromFile} {
+		if set {
+			count++
+		}
+	}
+	switch {
+	case count == 0:
+		return "", false, nil
+	case count > 1:
+		return "", false, fmt.Errorf("--instructions, --instructions-stdin, and --instructions-file are mutually exclusive; pick one")
+	}
+
+	switch {
+	case inline:
+		v, _ := cmd.Flags().GetString("instructions")
+		return v, true, nil
+	case fromStdin:
+		buf, err := io.ReadAll(cmd.InOrStdin())
+		if err != nil {
+			return "", false, fmt.Errorf("read --instructions-stdin: %w", err)
+		}
+		// Empty almost always means a broken pipeline, not a deliberate wipe
+		// of a six-figure-byte field.
+		if len(buf) == 0 {
+			return "", false, fmt.Errorf(`--instructions-stdin: empty input; pass --instructions "" to clear`)
+		}
+		return string(buf), true, nil
+	default:
+		if filePath == "" {
+			return "", false, fmt.Errorf("--instructions-file: path must not be empty")
+		}
+		buf, err := os.ReadFile(filePath)
+		if err != nil {
+			return "", false, fmt.Errorf("read --instructions-file: %w", err)
+		}
+		if len(buf) == 0 {
+			return "", false, fmt.Errorf(`--instructions-file %q: empty contents; pass --instructions "" to clear`, filePath)
+		}
+		return string(buf), true, nil
+	}
 }
 
 func strVal(m map[string]any, key string) string {
