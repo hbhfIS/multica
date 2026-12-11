@@ -753,6 +753,101 @@ WHERE id = $1 AND status = 'active'
 RETURNING *;
 
 -- =====================
+-- Consecutive-failure detection
+-- =====================
+
+-- name: SelectAutopilotsWithConsecutiveFailures :many
+-- Finds active autopilots whose newest terminal runs form an unbroken streak
+-- of N or more failures. Deliberately different from the ratio monitor
+-- above, which needs a long window and many runs and therefore cannot see a
+-- short total outage of an otherwise healthy autopilot (IPS-1451: an hourly
+-- autopilot failed its newest 12 fires in a row — 7% of its 7-day history,
+-- nowhere near the 90%/50-run ratio threshold).
+--
+-- 'skipped' is excluded from the sequence entirely, not just from the
+-- streak count: an admission-skipped run (assignee runtime offline at
+-- dispatch, MUL-1899) is neither a success nor a failure, so it must not be
+-- able to mask a failing streak by appearing to "break" it, nor to extend
+-- one it isn't part of. issue_created/running/pending are excluded for the
+-- same reason the ratio query excludes them: in-flight work is not yet a
+-- verdict.
+WITH terminal_runs AS (
+    SELECT autopilot_id, status, triggered_at,
+           row_number() OVER (PARTITION BY autopilot_id ORDER BY created_at DESC) AS rn
+    FROM autopilot_run
+    WHERE status IN ('completed', 'failed')
+), totals AS (
+    SELECT autopilot_id, count(*) AS total
+    FROM terminal_runs
+    GROUP BY autopilot_id
+), first_non_failure AS (
+    SELECT autopilot_id, min(rn) AS rn
+    FROM terminal_runs
+    WHERE status = 'completed'
+    GROUP BY autopilot_id
+), autopilot_streak AS (
+    -- The leading run of failures before the first 'completed' row. An
+    -- autopilot with no 'completed' row at all in its terminal history has
+    -- never recovered, so every terminal run it has is part of the streak.
+    SELECT t.autopilot_id,
+           COALESCE(f.rn - 1, tot.total) AS streak
+    FROM terminal_runs t
+    JOIN totals tot ON tot.autopilot_id = t.autopilot_id
+    LEFT JOIN first_non_failure f ON f.autopilot_id = t.autopilot_id
+    GROUP BY t.autopilot_id, f.rn, tot.total
+), streak_window AS (
+    -- Rows numbered 1..streak are, by construction, all 'failed' (they are
+    -- strictly before the first 'completed' row), so this is the window of
+    -- failures that make up the streak.
+    SELECT t.autopilot_id,
+           min(t.triggered_at) AS streak_started_at,
+           max(t.triggered_at) AS streak_latest_at
+    FROM terminal_runs t
+    JOIN autopilot_streak s ON s.autopilot_id = t.autopilot_id
+    WHERE t.rn <= s.streak
+    GROUP BY t.autopilot_id
+)
+SELECT a.id, a.workspace_id, a.title, a.assignee_id, a.assignee_type,
+       a.created_by_type, a.created_by_id, a.execution_mode,
+       s.streak::bigint AS streak,
+       w.streak_started_at::timestamptz AS streak_started_at,
+       w.streak_latest_at::timestamptz AS streak_latest_at
+FROM autopilot_streak s
+JOIN autopilot a ON a.id = s.autopilot_id
+LEFT JOIN streak_window w ON w.autopilot_id = s.autopilot_id
+WHERE a.status = 'active'
+  AND s.streak >= sqlc.arg('min_consecutive')::bigint
+ORDER BY s.streak DESC, a.id ASC;
+
+-- name: ListAutopilotStreakFailureReasons :many
+-- Distinct failure_reason values (with counts) for an autopilot's failed
+-- runs since the streak started, so the filed issue can say *why* without
+-- the reader re-running `autopilot runs` by hand.
+SELECT failure_reason, count(*)::bigint AS occurrences
+FROM autopilot_run
+WHERE autopilot_id = sqlc.arg('autopilot_id')
+  AND status = 'failed'
+  AND triggered_at >= sqlc.arg('since')::timestamptz
+GROUP BY failure_reason
+ORDER BY occurrences DESC;
+
+-- name: FindOpenAutopilotFailureIssue :one
+-- The dedupe guard for the consecutive-failure detector: an existing,
+-- still-open card for this autopilot's failure title means a sweep already
+-- filed one and it is not yet resolved, so the next sweep must stay quiet.
+-- terminal_status_keys is the workspace's own done/cancelled-equivalent
+-- status keys (see issuestatus.ExpandCategories) rather than a hardcoded
+-- 'done'/'cancelled', since a workspace can rename or add statuses.
+SELECT * FROM issue
+WHERE workspace_id = sqlc.arg('workspace_id')
+  AND origin_type = 'autopilot'
+  AND origin_id = sqlc.arg('origin_id')
+  AND title = sqlc.arg('title')
+  AND NOT (status = ANY(sqlc.arg('terminal_status_keys')::text[]))
+ORDER BY created_at DESC
+LIMIT 1;
+
+-- =====================
 -- Autopilot Subscribers
 -- =====================
 
