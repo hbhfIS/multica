@@ -675,6 +675,74 @@ func (q *Queries) FailAutopilotRunsByIssue(ctx context.Context, issueID pgtype.U
 	return items, nil
 }
 
+const findOpenAutopilotFailureIssue = `-- name: FindOpenAutopilotFailureIssue :one
+SELECT id, workspace_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, parent_issue_id, acceptance_criteria, context_refs, position, due_date, created_at, updated_at, number, project_id, origin_type, origin_id, first_executed_at, start_date, metadata, stage, properties, revision, last_activity_at, triage_state, duplicate_of_issue_id, requester_user_id FROM issue
+WHERE workspace_id = $1
+  AND origin_type = 'autopilot'
+  AND origin_id = $2
+  AND title = $3
+  AND NOT (status = ANY($4::text[]))
+ORDER BY created_at DESC
+LIMIT 1
+`
+
+type FindOpenAutopilotFailureIssueParams struct {
+	WorkspaceID        pgtype.UUID `json:"workspace_id"`
+	OriginID           pgtype.UUID `json:"origin_id"`
+	Title              string      `json:"title"`
+	TerminalStatusKeys []string    `json:"terminal_status_keys"`
+}
+
+// The dedupe guard for the consecutive-failure detector: an existing,
+// still-open card for this autopilot's failure title means a sweep already
+// filed one and it is not yet resolved, so the next sweep must stay quiet.
+// terminal_status_keys is the workspace's own done/cancelled-equivalent
+// status keys (see issuestatus.ExpandCategories) rather than a hardcoded
+// 'done'/'cancelled', since a workspace can rename or add statuses.
+func (q *Queries) FindOpenAutopilotFailureIssue(ctx context.Context, arg FindOpenAutopilotFailureIssueParams) (Issue, error) {
+	row := q.db.QueryRow(ctx, findOpenAutopilotFailureIssue,
+		arg.WorkspaceID,
+		arg.OriginID,
+		arg.Title,
+		arg.TerminalStatusKeys,
+	)
+	var i Issue
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Title,
+		&i.Description,
+		&i.Status,
+		&i.Priority,
+		&i.AssigneeType,
+		&i.AssigneeID,
+		&i.CreatorType,
+		&i.CreatorID,
+		&i.ParentIssueID,
+		&i.AcceptanceCriteria,
+		&i.ContextRefs,
+		&i.Position,
+		&i.DueDate,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Number,
+		&i.ProjectID,
+		&i.OriginType,
+		&i.OriginID,
+		&i.FirstExecutedAt,
+		&i.StartDate,
+		&i.Metadata,
+		&i.Stage,
+		&i.Properties,
+		&i.Revision,
+		&i.LastActivityAt,
+		&i.TriageState,
+		&i.DuplicateOfIssueID,
+		&i.RequesterUserID,
+	)
+	return i, err
+}
+
 const getActiveAutopilotRuleVersion = `-- name: GetActiveAutopilotRuleVersion :one
 SELECT id, autopilot_id, workspace_id, published_by_type, published_by_id, config_summary, created_at FROM autopilot_rule_version
 WHERE workspace_id = $1 AND autopilot_id = $2
@@ -1332,6 +1400,49 @@ func (q *Queries) ListAutopilotRuns(ctx context.Context, arg ListAutopilotRunsPa
 			&i.QuotaReservationID,
 			&i.ReasonCode,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAutopilotStreakFailureReasons = `-- name: ListAutopilotStreakFailureReasons :many
+SELECT failure_reason, count(*)::bigint AS occurrences
+FROM autopilot_run
+WHERE autopilot_id = $1
+  AND status = 'failed'
+  AND triggered_at >= $2::timestamptz
+GROUP BY failure_reason
+ORDER BY occurrences DESC
+`
+
+type ListAutopilotStreakFailureReasonsParams struct {
+	AutopilotID pgtype.UUID        `json:"autopilot_id"`
+	Since       pgtype.Timestamptz `json:"since"`
+}
+
+type ListAutopilotStreakFailureReasonsRow struct {
+	FailureReason pgtype.Text `json:"failure_reason"`
+	Occurrences   int64       `json:"occurrences"`
+}
+
+// Distinct failure_reason values (with counts) for an autopilot's failed
+// runs since the streak started, so the filed issue can say *why* without
+// the reader re-running `autopilot runs` by hand.
+func (q *Queries) ListAutopilotStreakFailureReasons(ctx context.Context, arg ListAutopilotStreakFailureReasonsParams) ([]ListAutopilotStreakFailureReasonsRow, error) {
+	rows, err := q.db.Query(ctx, listAutopilotStreakFailureReasons, arg.AutopilotID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAutopilotStreakFailureReasonsRow{}
+	for rows.Next() {
+		var i ListAutopilotStreakFailureReasonsRow
+		if err := rows.Scan(&i.FailureReason, &i.Occurrences); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2086,6 +2197,120 @@ func (q *Queries) SelectAutopilotsExceedingFailureThreshold(ctx context.Context,
 			&i.CreatedByID,
 			&i.TotalRuns,
 			&i.FailedRuns,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const selectAutopilotsWithConsecutiveFailures = `-- name: SelectAutopilotsWithConsecutiveFailures :many
+
+WITH terminal_runs AS (
+    SELECT autopilot_id, status, triggered_at,
+           row_number() OVER (PARTITION BY autopilot_id ORDER BY created_at DESC) AS rn
+    FROM autopilot_run
+    WHERE status IN ('completed', 'failed')
+), totals AS (
+    SELECT autopilot_id, count(*) AS total
+    FROM terminal_runs
+    GROUP BY autopilot_id
+), first_non_failure AS (
+    SELECT autopilot_id, min(rn) AS rn
+    FROM terminal_runs
+    WHERE status = 'completed'
+    GROUP BY autopilot_id
+), autopilot_streak AS (
+    -- The leading run of failures before the first 'completed' row. An
+    -- autopilot with no 'completed' row at all in its terminal history has
+    -- never recovered, so every terminal run it has is part of the streak.
+    SELECT t.autopilot_id,
+           COALESCE(f.rn - 1, tot.total) AS streak
+    FROM terminal_runs t
+    JOIN totals tot ON tot.autopilot_id = t.autopilot_id
+    LEFT JOIN first_non_failure f ON f.autopilot_id = t.autopilot_id
+    GROUP BY t.autopilot_id, f.rn, tot.total
+), streak_window AS (
+    -- Rows numbered 1..streak are, by construction, all 'failed' (they are
+    -- strictly before the first 'completed' row), so this is the window of
+    -- failures that make up the streak.
+    SELECT t.autopilot_id,
+           min(t.triggered_at) AS streak_started_at,
+           max(t.triggered_at) AS streak_latest_at
+    FROM terminal_runs t
+    JOIN autopilot_streak s ON s.autopilot_id = t.autopilot_id
+    WHERE t.rn <= s.streak
+    GROUP BY t.autopilot_id
+)
+SELECT a.id, a.workspace_id, a.title, a.assignee_id, a.assignee_type,
+       a.created_by_type, a.created_by_id, a.execution_mode,
+       s.streak::bigint AS streak,
+       w.streak_started_at::timestamptz AS streak_started_at,
+       w.streak_latest_at::timestamptz AS streak_latest_at
+FROM autopilot_streak s
+JOIN autopilot a ON a.id = s.autopilot_id
+LEFT JOIN streak_window w ON w.autopilot_id = s.autopilot_id
+WHERE a.status = 'active'
+  AND s.streak >= $1::bigint
+ORDER BY s.streak DESC, a.id ASC
+`
+
+type SelectAutopilotsWithConsecutiveFailuresRow struct {
+	ID              pgtype.UUID        `json:"id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	Title           string             `json:"title"`
+	AssigneeID      pgtype.UUID        `json:"assignee_id"`
+	AssigneeType    string             `json:"assignee_type"`
+	CreatedByType   string             `json:"created_by_type"`
+	CreatedByID     pgtype.UUID        `json:"created_by_id"`
+	ExecutionMode   string             `json:"execution_mode"`
+	Streak          int64              `json:"streak"`
+	StreakStartedAt pgtype.Timestamptz `json:"streak_started_at"`
+	StreakLatestAt  pgtype.Timestamptz `json:"streak_latest_at"`
+}
+
+// =====================
+// Consecutive-failure detection
+// =====================
+// Finds active autopilots whose newest terminal runs form an unbroken streak
+// of N or more failures. Deliberately different from the ratio monitor
+// above, which needs a long window and many runs and therefore cannot see a
+// short total outage of an otherwise healthy autopilot (IPS-1451: an hourly
+// autopilot failed its newest 12 fires in a row — 7% of its 7-day history,
+// nowhere near the 90%/50-run ratio threshold).
+//
+// 'skipped' is excluded from the sequence entirely, not just from the
+// streak count: an admission-skipped run (assignee runtime offline at
+// dispatch, MUL-1899) is neither a success nor a failure, so it must not be
+// able to mask a failing streak by appearing to "break" it, nor to extend
+// one it isn't part of. issue_created/running/pending are excluded for the
+// same reason the ratio query excludes them: in-flight work is not yet a
+// verdict.
+func (q *Queries) SelectAutopilotsWithConsecutiveFailures(ctx context.Context, minConsecutive int64) ([]SelectAutopilotsWithConsecutiveFailuresRow, error) {
+	rows, err := q.db.Query(ctx, selectAutopilotsWithConsecutiveFailures, minConsecutive)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SelectAutopilotsWithConsecutiveFailuresRow{}
+	for rows.Next() {
+		var i SelectAutopilotsWithConsecutiveFailuresRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.Title,
+			&i.AssigneeID,
+			&i.AssigneeType,
+			&i.CreatedByType,
+			&i.CreatedByID,
+			&i.ExecutionMode,
+			&i.Streak,
+			&i.StreakStartedAt,
+			&i.StreakLatestAt,
 		); err != nil {
 			return nil, err
 		}
