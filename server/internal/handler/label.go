@@ -653,7 +653,10 @@ func (h *Handler) AttachLabelToAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req AttachLabelRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.LabelID == "" {
+	if !decodeAgentSubtreeJSONBody(w, r, &req) {
+		return
+	}
+	if req.LabelID == "" {
 		writeError(w, http.StatusBadRequest, "label_id is required")
 		return
 	}

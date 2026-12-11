@@ -99,7 +99,10 @@ func (h *Handler) SetAgentRuntimeSkillEnabled(w http.ResponseWriter, r *http.Req
 		Plugin    string `json:"plugin"`
 		Enabled   *bool  `json:"enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Enabled == nil {
+	if !decodeAgentSubtreeJSONBody(w, r, &req) {
+		return
+	}
+	if req.Enabled == nil {
 		writeError(w, http.StatusBadRequest, "runtime_id, root, key, and enabled are required")
 		return
 	}

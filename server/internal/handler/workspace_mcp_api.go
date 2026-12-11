@@ -398,8 +398,7 @@ func (h *Handler) AddAgentMcpServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req AddAgentMcpServerRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if !decodeAgentSubtreeJSONBody(w, r, &req) {
 		return
 	}
 	serverUUID, ok := parseUUIDOrBadRequest(w, strings.TrimSpace(req.ServerID), "server_id")
@@ -466,8 +465,7 @@ func (h *Handler) SetAgentMcpServerEnabled(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req SetAgentMcpServerEnabledRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if !decodeAgentSubtreeJSONBody(w, r, &req) {
 		return
 	}
 	if req.Enabled == nil {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 
-	"encoding/json"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/logger"
@@ -87,8 +86,7 @@ func (h *Handler) CreateMikaAgent(w http.ResponseWriter, r *http.Request) {
 	workspaceID := ctxWorkspaceID(r.Context())
 
 	var req createMikaAgentRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if !decodeAgentSubtreeJSONBody(w, r, &req) {
 		return
 	}
 
