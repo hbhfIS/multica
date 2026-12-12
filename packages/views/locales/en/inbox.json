@@ -102,6 +102,8 @@
     "children_done": "Sub-issues finished",
     "project_owner_joined": "Owner joined project",
     "autopilot_quota_exceeded": "Autopilot run limit reached",
+    "autopilot_failing": "Autopilot failing",
+    "autopilot_stuck": "Autopilot stuck",
     "app_action_requested": "Needs your confirmation",
     "app_action_reminder": "Confirmation expiring soon",
     "app_connect_requested": "Connect an app",

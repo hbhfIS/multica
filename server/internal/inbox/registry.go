@@ -53,6 +53,8 @@ var typeGroups = map[string]string{
 	"quick_create_unconfirmed": "",
 	"autopilot_paused":         "",
 	"autopilot_quota_exceeded": "",
+	"autopilot_failing":        "",
+	"autopilot_stuck":          "",
 	"children_done":            "",
 	"project_owner_joined":     "",
 	// The agent is stopped until the person answers these.

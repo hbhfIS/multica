@@ -68,6 +68,8 @@
     "children_done": "子任务已全部结束",
     "project_owner_joined": "所有者加入了项目",
     "autopilot_quota_exceeded": "自动化运行次数已达上限",
+    "autopilot_failing": "自动化出现故障",
+    "autopilot_stuck": "自动化卡住了",
     "set_status": "状态设为",
     "set_priority": "优先级设为",
     "assigned_to": "分配给 {{name}}",

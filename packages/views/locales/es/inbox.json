@@ -102,6 +102,8 @@
     "children_done": "Sub-tareas finalizadas",
     "project_owner_joined": "El propietario se unió al proyecto",
     "autopilot_quota_exceeded": "Límite de ejecuciones de automatizaciones alcanzado",
+    "autopilot_failing": "La automatización está fallando",
+    "autopilot_stuck": "Automatización bloqueada",
     "app_action_requested": "Necesita tu confirmación",
     "app_action_reminder": "La confirmación caduca pronto",
     "app_connect_requested": "Conectar una aplicación",

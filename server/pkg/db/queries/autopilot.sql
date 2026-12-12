@@ -848,6 +848,70 @@ ORDER BY created_at DESC
 LIMIT 1;
 
 -- =====================
+-- Stuck-run detection
+-- =====================
+
+-- name: SelectAutopilotsWithStuckRuns :many
+-- Finds active autopilots with fires whose run never reached a terminal
+-- status and has no live task left to reach one — the "hollow fire" case
+-- (IPS-1471). Both the ratio monitor and the consecutive-failure detector
+-- read only `completed`/`failed` runs, so a run stuck in
+-- pending/issue_created/running is counted by neither: not a failure, not a
+-- success, not a skip. The known in-tree cause is a dispatch task that ends
+-- `cancelled`, which settleRunFromDispatchTask does not handle.
+--
+-- Terminality is expressed as a negative set so a status added later counts
+-- as non-terminal (noisy) rather than as silently settled (invisible).
+WITH stuck_runs AS (
+    SELECT ar.autopilot_id, ar.id, ar.status, ar.triggered_at
+    FROM autopilot_run ar
+    WHERE ar.status NOT IN ('completed', 'failed', 'skipped')
+      AND ar.triggered_at < now() - sqlc.arg('stuck_after')::interval
+      AND NOT EXISTS (
+          SELECT 1
+          FROM agent_task_queue t
+          WHERE (t.autopilot_run_id = ar.id
+                 OR (ar.issue_id IS NOT NULL AND t.issue_id = ar.issue_id))
+            AND t.status NOT IN ('completed', 'failed', 'cancelled')
+      )
+), agg AS (
+    SELECT autopilot_id,
+           count(*) AS stuck_count,
+           min(triggered_at) AS oldest_triggered_at,
+           max(triggered_at) AS newest_triggered_at
+    FROM stuck_runs
+    GROUP BY autopilot_id
+)
+SELECT a.id, a.workspace_id, a.title, a.assignee_id, a.assignee_type,
+       a.created_by_type, a.created_by_id, a.execution_mode,
+       g.stuck_count::bigint AS stuck_count,
+       g.oldest_triggered_at::timestamptz AS oldest_triggered_at,
+       g.newest_triggered_at::timestamptz AS newest_triggered_at
+FROM agg g
+JOIN autopilot a ON a.id = g.autopilot_id
+WHERE a.status = 'active'
+  AND g.stuck_count >= sqlc.arg('min_stuck')::bigint
+ORDER BY g.stuck_count DESC, a.id ASC;
+
+-- name: ListAutopilotStuckRunDetails :many
+-- The individual stuck fires, newest first, so the filed card can name run
+-- ids and statuses instead of making the reader re-derive them.
+SELECT ar.id, ar.status, ar.triggered_at, ar.issue_id, ar.task_id
+FROM autopilot_run ar
+WHERE ar.autopilot_id = sqlc.arg('autopilot_id')
+  AND ar.status NOT IN ('completed', 'failed', 'skipped')
+  AND ar.triggered_at < now() - sqlc.arg('stuck_after')::interval
+  AND NOT EXISTS (
+      SELECT 1
+      FROM agent_task_queue t
+      WHERE (t.autopilot_run_id = ar.id
+             OR (ar.issue_id IS NOT NULL AND t.issue_id = ar.issue_id))
+        AND t.status NOT IN ('completed', 'failed', 'cancelled')
+  )
+ORDER BY ar.triggered_at DESC
+LIMIT 10;
+
+-- =====================
 -- Autopilot Subscribers
 -- =====================
 
