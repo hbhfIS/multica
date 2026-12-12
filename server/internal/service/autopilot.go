@@ -1323,7 +1323,13 @@ func (s *AutopilotService) SyncRunFromLinkedIssueTask(ctx context.Context, task 
 	if task.AutopilotRunID.Valid || !task.IssueID.Valid {
 		return
 	}
-	if task.Status != "completed" && task.Status != "failed" {
+	// 'cancelled' is admitted alongside 'completed'/'failed' so a cancelled
+	// dispatch task settles the run (IPS-1471) the same way SyncRunFromTask
+	// already treats a cancelled run_only task as a failure — otherwise the
+	// run hangs in issue_created forever, invisible to every monitor that
+	// reads only terminal runs. settleRunFromDispatchTask below is what
+	// actually fails it.
+	if task.Status != "completed" && task.Status != "failed" && task.Status != "cancelled" {
 		return
 	}
 	// Only create_issue runs link through issue_id (and their linked issue is
@@ -1364,7 +1370,7 @@ func (s *AutopilotService) settleRunFromDispatchTask(ctx context.Context, run db
 		s.completeRunFromLinkedIssueTask(ctx, run, task)
 		return
 	}
-	if task.Status != "failed" {
+	if task.Status != "failed" && task.Status != "cancelled" {
 		return
 	}
 	autopilot, err := s.Queries.GetAutopilot(ctx, run.AutopilotID)
@@ -1372,7 +1378,14 @@ func (s *AutopilotService) settleRunFromDispatchTask(ctx context.Context, run db
 		return
 	}
 
-	reason := taskFailureReasonForAutopilotRun(task)
+	// A cancelled dispatch task carries no agent-reported failure_reason/error
+	// (it never ran to a failure outcome), so taskFailureReasonForAutopilotRun
+	// would fall back to its generic "task failed" default. Name the real
+	// cause instead (IPS-1471).
+	reason := "dispatch task cancelled"
+	if task.Status == "failed" {
+		reason = taskFailureReasonForAutopilotRun(task)
+	}
 	updatedRun, err := s.failAutopilotRun(ctx, autopilotRunFailure{
 		ID:            run.ID,
 		FailureReason: pgtype.Text{String: reason, Valid: reason != ""},
