@@ -106,6 +106,8 @@
     "children_done": "Подзадачи завершены",
     "project_owner_joined": "Владелец присоединился к проекту",
     "autopilot_quota_exceeded": "Достигнут лимит запусков Автопилота",
+    "autopilot_failing": "Автопилот даёт сбои",
+    "autopilot_stuck": "Автопилот застрял",
     "app_action_requested": "Требуется ваше подтверждение",
     "app_action_reminder": "Срок подтверждения скоро истечёт",
     "app_connect_requested": "Подключить приложение",

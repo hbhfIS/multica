@@ -57,6 +57,8 @@ const TYPE_KEY: Record<InboxItemType, string> = {
   quick_create_unconfirmed: "type.quick_create_unconfirmed",
   autopilot_paused: "type.autopilot_paused",
   autopilot_quota_exceeded: "type.autopilot_quota_exceeded",
+  autopilot_failing: "type.autopilot_failing",
+  autopilot_stuck: "type.autopilot_stuck",
   children_done: "type.children_done",
   project_owner_joined: "type.project_owner_joined",
   app_action_requested: "type.app_action_requested",

@@ -100,6 +100,8 @@
     "children_done": "하위 태스크가 모두 끝났습니다",
     "project_owner_joined": "소유자가 프로젝트에 참여함",
     "autopilot_quota_exceeded": "자동화 실행 한도 도달",
+    "autopilot_failing": "자동화 실패 중",
+    "autopilot_stuck": "자동화 멈춤",
     "app_action_requested": "확인 필요",
     "app_action_reminder": "확인 곧 만료",
     "app_connect_requested": "앱 연결 요청",

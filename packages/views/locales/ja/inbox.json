@@ -100,6 +100,8 @@
     "children_done": "サブタスクがすべて終わりました",
     "project_owner_joined": "オーナーがプロジェクトに参加",
     "autopilot_quota_exceeded": "自動化の実行上限に達しました",
+    "autopilot_failing": "自動化が失敗しています",
+    "autopilot_stuck": "自動化が停止しています",
     "app_action_requested": "確認が必要",
     "app_action_reminder": "確認の期限が近い",
     "app_connect_requested": "アプリの接続依頼",

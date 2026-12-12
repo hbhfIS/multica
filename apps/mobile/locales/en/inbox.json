@@ -68,6 +68,8 @@
     "children_done": "Sub-issues finished",
     "project_owner_joined": "Owner joined project",
     "autopilot_quota_exceeded": "Autopilot run limit reached",
+    "autopilot_failing": "Autopilot failing",
+    "autopilot_stuck": "Autopilot stuck",
     "set_status": "Set status to",
     "set_priority": "Set priority to",
     "assigned_to": "Assigned to {{name}}",
